@@ -110,10 +110,20 @@ RULE_FILES = ["UCP_600.pdf", "ISBP_745.pdf"]
 
 
 def get_api_key() -> str | None:
-    try:
-        key = st.secrets.get("GEMINI_API_KEY", "")
-    except Exception:
-        key = ""
+    from google.genai import errors as genai_errors
+
+try:
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model_name,
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.1),
+    )
+    report_text = response.text or "No response returned."
+except genai_errors.APIError as e:
+    st.error(f"Gemini API Error ({e.code}): {e.message}")
+    st.stop()
+
     return key.strip() or os.getenv("GEMINI_API_KEY", "").strip() or None
 
 
