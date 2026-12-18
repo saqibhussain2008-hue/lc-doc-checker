@@ -14,65 +14,92 @@ st.set_page_config(
     layout="wide",
 )
 
-# Subtle light corporate styling
+# Private-bank executive light theme
 st.markdown(
     """
     <style>
         .stApp {
-            background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%);
+            background:
+                radial-gradient(circle at top right, rgba(180, 138, 60, 0.08), transparent 34%),
+                linear-gradient(180deg, #F7F9FC 0%, #EEF2F7 100%);
+        }
+        [data-testid="stSidebar"] {
+            background: #FFFFFF;
+            border-right: 1px solid #DCE3EC;
         }
         .block-container {
-            padding-top: 2rem;
+            padding-top: 1.6rem;
             padding-bottom: 3rem;
-            max-width: 1180px;
+            max-width: 1200px;
         }
         .hero-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-left: 5px solid #0F3D5E;
-            border-radius: 12px;
-            padding: 1.4rem 1.6rem;
-            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-            margin-bottom: 1.2rem;
+            background: linear-gradient(135deg, #0B2C4D 0%, #16426B 100%);
+            border: 1px solid #0B2C4D;
+            border-bottom: 4px solid #C59B27;
+            border-radius: 14px;
+            padding: 1.5rem 1.75rem;
+            box-shadow: 0 10px 25px rgba(11, 44, 77, 0.12);
+            margin-bottom: 1.25rem;
+        }
+        .hero-kicker {
+            font-size: 0.75rem;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            color: #E6C767;
+            margin-bottom: 0.35rem;
         }
         .hero-title {
-            font-size: 1.65rem;
+            font-size: 1.7rem;
             font-weight: 700;
-            color: #0F172A;
-            margin: 0 0 0.25rem 0;
+            color: #FFFFFF;
+            margin: 0 0 0.3rem 0;
         }
         .hero-sub {
-            color: #475569;
+            color: #DCE6F0;
             font-size: 0.96rem;
             margin: 0;
         }
         .metric-card {
             background: #FFFFFF;
-            border: 1px solid #E2E8F0;
+            border: 1px solid #DCE3EC;
+            border-top: 3px solid #0B2C4D;
             border-radius: 12px;
             padding: 1rem 1.15rem;
-            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
         }
         .metric-label {
-            font-size: 0.78rem;
+            font-size: 0.74rem;
             text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: #64748B;
-            font-weight: 600;
+            letter-spacing: 0.06em;
+            color: #526071;
+            font-weight: 700;
         }
         .metric-value {
-            font-size: 1.45rem;
+            font-size: 1.55rem;
             font-weight: 700;
-            color: #0F3D5E;
-            margin-top: 0.2rem;
+            color: #0B2C4D;
+            margin-top: 0.25rem;
         }
-        .section-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 12px;
-            padding: 1.25rem 1.4rem;
-            box-shadow: 0 1px 6px rgba(15, 23, 42, 0.03);
-            margin-bottom: 1rem;
+        [data-testid="stFileUploaderDropzone"] {
+            background: #FFFFFF !important;
+            border: 1.5px dashed #9FB3C8 !important;
+            border-radius: 12px !important;
+        }
+        [data-testid="stFileUploaderDropzone"]:hover {
+            border-color: #0B2C4D !important;
+            background: #F8FAFC !important;
+        }
+        .stButton > button[kind="primary"] {
+            background: linear-gradient(135deg, #0B2C4D 0%, #16426B 100%);
+            border: none;
+            border-radius: 10px;
+            padding: 0.65rem 1.35rem;
+            font-weight: 600;
+            box-shadow: 0 6px 16px rgba(11, 44, 77, 0.18);
+        }
+        .stButton > button[kind="primary"]:hover {
+            background: linear-gradient(135deg, #082038 0%, #0F3354 100%);
         }
     </style>
     """,
@@ -191,15 +218,15 @@ with st.sidebar:
 st.markdown(
     """
     <div class="hero-card">
+        <div class="hero-kicker">Documentary Credit Desk &bull; UCP 600 &amp; ISBP 745</div>
         <div class="hero-title">Trade Finance Document Compliance Checker</div>
-        <p class="hero-sub">Automated documentary credit examination against Letter of Credit terms, UCP 600, and ISBP 745.</p>
+        <p class="hero-sub">Automated examination of commercial, transport, and LC presentations with audit-ready discrepancy reporting.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
 # Upload section
-st.markdown('<div class="section-card">', unsafe_allow_html=True)
 st.subheader("1. Upload Documents")
 col_lc, col_docs, col_zip = st.columns([1.1, 1.3, 1.0])
 
@@ -218,7 +245,6 @@ with col_zip:
         type=["zip"],
         key="zip_uploader",
     )
-st.markdown("</div>", unsafe_allow_html=True)
 
 docs_bundle, lc_pages = extract_uploaded_bundle(lc_file, doc_files, zip_file)
 total_docs = len(docs_bundle)
@@ -227,6 +253,8 @@ supporting_count = sum(
 )
 total_pages = sum(d["pages"] for d in docs_bundle)
 empty_text_docs = [d["name"] for d in docs_bundle if d["chars"] == 0]
+
+st.write("")
 
 # Summary KPI row
 m1, m2, m3, m4 = st.columns(4)
