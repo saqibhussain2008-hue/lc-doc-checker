@@ -1,3 +1,4 @@
+import hmac
 import io
 import os
 import re
@@ -26,6 +27,40 @@ st.set_page_config(
     page_icon="📄",
     layout="wide",
 )
+
+
+def require_login() -> None:
+    expected_user = str(st.secrets.get("APP_USER", "")).strip()
+    expected_pass = str(st.secrets.get("APP_PASS", "")).strip()
+    if not expected_user or not expected_pass:
+        return
+
+    if st.session_state.get("auth_ok"):
+        with st.sidebar:
+            if st.button("Logout"):
+                st.session_state["auth_ok"] = False
+                st.rerun()
+        return
+
+    st.markdown("### Sign In — Compliance Demo")
+    st.caption("Enter the credentials shared for this preview session.")
+    with st.form("login_form"):
+        user_in = st.text_input("Username")
+        pass_in = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Unlock App", type="primary")
+
+    if submitted:
+        ok_user = hmac.compare_digest(user_in.strip(), expected_user)
+        ok_pass = hmac.compare_digest(pass_in, expected_pass)
+        if ok_user and ok_pass:
+            st.session_state["auth_ok"] = True
+            st.rerun()
+        else:
+            st.error("Invalid username or password.")
+    st.stop()
+
+
+require_login()
 
 # Private-bank executive light theme
 st.markdown(
