@@ -207,7 +207,7 @@ with st.sidebar:
     st.markdown("### Examination Settings")
     model_name = st.selectbox(
         "Gemini Model",
-        options=["gemini-2.5-flash", "gemini-2.5-pro"],
+        options=["gemini-3.5-flash-lite", "gemini-2.5-pro"],
         index=0,
     )
     strict_mode = st.toggle("Strict ISBP 745 scrutiny", value=True)
