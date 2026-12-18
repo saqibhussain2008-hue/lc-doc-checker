@@ -1,68 +1,345 @@
-import streamlit as st
+import io
+import os
+import zipfile
+from datetime import datetime, timezone
+
 from google import genai
 from google.genai import types
-import pypdf
-import os
+from pypdf import PdfReader
+import streamlit as st
 
-st.set_page_config(page_title="LC & Trade Document Checker", layout="wide")
-st.title("📄 LC & Trade Document Checker (UCP 600 & ISBP 745)")
+st.set_page_config(
+    page_title="Documentary Credit & Trade Compliance Checker",
+    page_icon="📄",
+    layout="wide",
+)
 
-api_key = st.secrets["GEMINI_API_KEY"]
-client = genai.Client(api_key=api_key)
+# Subtle light corporate styling
+st.markdown(
+    """
+    <style>
+        .stApp {
+            background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%);
+        }
+        .block-container {
+            padding-top: 2rem;
+            padding-bottom: 3rem;
+            max-width: 1180px;
+        }
+        .hero-card {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-left: 5px solid #0F3D5E;
+            border-radius: 12px;
+            padding: 1.4rem 1.6rem;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+            margin-bottom: 1.2rem;
+        }
+        .hero-title {
+            font-size: 1.65rem;
+            font-weight: 700;
+            color: #0F172A;
+            margin: 0 0 0.25rem 0;
+        }
+        .hero-sub {
+            color: #475569;
+            font-size: 0.96rem;
+            margin: 0;
+        }
+        .metric-card {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            padding: 1rem 1.15rem;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+        }
+        .metric-label {
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #64748B;
+            font-weight: 600;
+        }
+        .metric-value {
+            font-size: 1.45rem;
+            font-weight: 700;
+            color: #0F3D5E;
+            margin-top: 0.2rem;
+        }
+        .section-card {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            padding: 1.25rem 1.4rem;
+            box-shadow: 0 1px 6px rgba(15, 23, 42, 0.03);
+            margin-bottom: 1rem;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-def extract_text(uploaded_file):
-    reader = pypdf.PdfReader(uploaded_file)
-    return "\n".join([page.extract_text() or "" for page in reader.pages])
+RULE_FILES = ["UCP_600.pdf", "ISBP_745.pdf"]
 
-@st.cache_data
-def load_rules():
-    rules = ""
-    for fname in ["UCP_600.pdf", "ISBP_745.pdf"]:
+
+def get_api_key() -> str | None:
+    try:
+        key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        key = ""
+    return key.strip() or os.getenv("GEMINI_API_KEY", "").strip() or None
+
+
+def read_pdf_bytes(data: bytes) -> tuple[str, int]:
+    reader = PdfReader(io.BytesIO(data))
+    pages_text = []
+    for idx, page in enumerate(reader.pages, start=1):
+        txt = page.extract_text() or ""
+        if txt.strip():
+            pages_text.append(f"[Page {idx}]\n{txt}")
+    return "\n\n".join(pages_text), len(reader.pages)
+
+
+@st.cache_data(show_spinner=False)
+def load_reference_rules() -> tuple[str, dict[str, int]]:
+    combined = []
+    page_counts = {}
+    for fname in RULE_FILES:
         if os.path.exists(fname):
-            reader = pypdf.PdfReader(fname)
-            rules += f"\n\n--- {fname} ---\n" + "\n".join([p.extract_text() or "" for p in reader.pages])
-    return rules
+            with open(fname, "rb") as f:
+                text, pages = read_pdf_bytes(f.read())
+            page_counts[fname] = pages
+            combined.append(
+                f"=== REFERENCE RULEBOOK: {fname} ({pages} pages) ===\n{text}"
+            )
+        else:
+            page_counts[fname] = 0
+    return "\n\n".join(combined), page_counts
 
-st.markdown("Apni **LC** aur **Shipping Documents** (Commercial Invoice, Packing List, Certificate of Origin, B/L / AWB / Consignment Note) PDF format mein upload karein:")
 
-col1, col2 = st.columns(2)
-with col1:
-    lc_file = st.file_uploader("1. Letter of Credit (LC) PDF upload karein", type=["pdf"])
-with col2:
-    doc_files = st.file_uploader("2. Shipping Documents upload karein (multiple allowed)", type=["pdf"], accept_multiple_files=True)
+def extract_uploaded_bundle(lc_file, doc_files, zip_file):
+    extracted = []
+    lc_pages = 0
 
-if st.button("🔍 Run UCP 600 & ISBP 745 Check"):
-    if not lc_file or not doc_files:
-        st.warning("Pehle LC aur kam az kam aik shipping document upload karein.")
+    if lc_file is not None:
+        lc_text, lc_pages = read_pdf_bytes(lc_file.getvalue())
+        extracted.append(
+            {
+                "name": lc_file.name,
+                "category": "Letter of Credit (LC)",
+                "pages": lc_pages,
+                "chars": len(lc_text),
+                "text": lc_text,
+            }
+        )
+
+    for f in doc_files or []:
+        text, pages = read_pdf_bytes(f.getvalue())
+        extracted.append(
+            {
+                "name": f.name,
+                "category": "Supporting Document",
+                "pages": pages,
+                "chars": len(text),
+                "text": text,
+            }
+        )
+
+    if zip_file is not None:
+        with zipfile.ZipFile(io.BytesIO(zip_file.getvalue())) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                if member.filename.lower().endswith(".pdf"):
+                    text, pages = read_pdf_bytes(zf.read(member.filename))
+                    extracted.append(
+                        {
+                            "name": os.path.basename(member.filename),
+                            "category": "ZIP Attachment (PDF)",
+                            "pages": pages,
+                            "chars": len(text),
+                            "text": text,
+                        }
+                    )
+
+    return extracted, lc_pages
+
+
+# Sidebar — Reference & Settings
+with st.sidebar:
+    st.markdown("### Reference Standards")
+    rules_text, rule_pages = load_reference_rules()
+    for fname, pages in rule_pages.items():
+        if pages > 0:
+            st.write(f"✅ **{fname}** — {pages} pages loaded")
+        else:
+            st.write(f"⚠️ **{fname}** — Missing in repo")
+
+    st.divider()
+    st.markdown("### Examination Settings")
+    model_name = st.selectbox(
+        "Gemini Model",
+        options=["gemini-2.5-flash", "gemini-2.5-pro"],
+        index=0,
+    )
+    strict_mode = st.toggle("Strict ISBP 745 scrutiny", value=True)
+    include_draft_query = st.checkbox(
+        "Include draft bank query / discrepancy advice", value=True
+    )
+
+# Header
+st.markdown(
+    """
+    <div class="hero-card">
+        <div class="hero-title">Trade Finance Document Compliance Checker</div>
+        <p class="hero-sub">Automated documentary credit examination against Letter of Credit terms, UCP 600, and ISBP 745.</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Upload section
+st.markdown('<div class="section-card">', unsafe_allow_html=True)
+st.subheader("1. Upload Documents")
+col_lc, col_docs, col_zip = st.columns([1.1, 1.3, 1.0])
+
+with col_lc:
+    lc_file = st.file_uploader("Letter of Credit (PDF)", type=["pdf"], key="lc_uploader")
+with col_docs:
+    doc_files = st.file_uploader(
+        "Commercial & Transport Docs (PDF)",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="docs_uploader",
+    )
+with col_zip:
+    zip_file = st.file_uploader(
+        "Optional Document Bundle (ZIP of PDFs)",
+        type=["zip"],
+        key="zip_uploader",
+    )
+st.markdown("</div>", unsafe_allow_html=True)
+
+docs_bundle, lc_pages = extract_uploaded_bundle(lc_file, doc_files, zip_file)
+total_docs = len(docs_bundle)
+supporting_count = sum(
+    1 for d in docs_bundle if d["category"] != "Letter of Credit (LC)"
+)
+total_pages = sum(d["pages"] for d in docs_bundle)
+empty_text_docs = [d["name"] for d in docs_bundle if d["chars"] == 0]
+
+# Summary KPI row
+m1, m2, m3, m4 = st.columns(4)
+with m1:
+    st.markdown(
+        f'<div class="metric-card"><div class="metric-label">Total Documents</div><div class="metric-value">{total_docs}</div></div>',
+        unsafe_allow_html=True,
+    )
+with m2:
+    st.markdown(
+        f'<div class="metric-card"><div class="metric-label">Supporting Docs</div><div class="metric-value">{supporting_count}</div></div>',
+        unsafe_allow_html=True,
+    )
+with m3:
+    st.markdown(
+        f'<div class="metric-card"><div class="metric-label">Total Pages</div><div class="metric-value">{total_pages}</div></div>',
+        unsafe_allow_html=True,
+    )
+with m4:
+    lc_badge = "Loaded" if lc_file is not None else "Pending"
+    st.markdown(
+        f'<div class="metric-card"><div class="metric-label">LC Status</div><div class="metric-value">{lc_badge}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+st.write("")
+
+# Document inventory table
+if docs_bundle:
+    st.markdown("### 2. Uploaded Document Inventory")
+    inventory_rows = [
+        {
+            "Document Name": d["name"],
+            "Role": d["category"],
+            "Pages": d["pages"],
+            "Extracted Characters": d["chars"],
+            "Text Layer": "OK" if d["chars"] > 0 else "Empty / Scanned",
+        }
+        for d in docs_bundle
+    ]
+    st.dataframe(inventory_rows, use_container_width=True, hide_index=True)
+
+if empty_text_docs:
+    st.warning(
+        "No selectable text was extracted from: "
+        + ", ".join(empty_text_docs)
+        + ". Scanned image PDFs may require OCR before full verification."
+    )
+
+run_check = st.button("Run Compliance Examination", type="primary")
+
+if run_check:
+    api_key = get_api_key()
+    if lc_file is None or supporting_count == 0:
+        st.error(
+            "Please upload both a Letter of Credit (PDF) and at least one supporting document."
+        )
+    elif not api_key:
+        st.error(
+            "Missing GEMINI_API_KEY in Streamlit Secrets. Add GEMINI_API_KEY in App Settings > Secrets and reboot."
+        )
     else:
-        with st.spinner("Documents check ho rahe hain..."):
-            rules_text = load_rules()
-            lc_text = extract_text(lc_file)
-            docs_text = ""
-            for f in doc_files:
-                docs_text += f"\n\n=== Document: {f.name} ===\n{extract_text(f)}"
+        with st.spinner(
+            "Examining documents against LC terms, UCP 600, and ISBP 745..."
+        ):
+            lc_section = "\n\n".join(
+                f"--- {d['name']} ---\n{d['text']}"
+                for d in docs_bundle
+                if d["category"] == "Letter of Credit (LC)"
+            )
+            supporting_section = "\n\n".join(
+                f"--- {d['name']} ({d['category']}, {d['pages']} pages) ---\n{d['text']}"
+                for d in docs_bundle
+                if d["category"] != "Letter of Credit (LC)"
+            )
 
             prompt = f"""
 You are a Senior Trade Finance Documentary Credit Examiner.
-Check the uploaded shipping documents strictly against the Letter of Credit (LC) terms, UCP 600, and ISBP 745.
+Conduct a thorough compliance review of the supporting documents strictly against:
+1. The Letter of Credit (LC) terms and conditions
+2. UCP 600
+3. ISBP 745 (strict scrutiny: {strict_mode})
 
-RULES (UCP 600 & ISBP 745):
-{rules_text}
+Reference Rulebooks:
+{rules_text[:120000]}
 
-LETTER OF CREDIT (LC):
-{lc_text}
+Letter of Credit:
+{lc_section}
 
-SHIPPING DOCUMENTS:
-{docs_text}
+Supporting Documents ({supporting_count} files, {total_pages} total pages):
+{supporting_section}
 
-Provide your output in this format:
-1. **Overall Status:** Compliant / Discrepant
-2. **Table of Discrepancies:** | Document Name | Issue / Mismatch Found | LC Clause / UCP 600 / ISBP 745 Ref | Suggested Action |
-3. **Summary Observations**
+Structure your response cleanly in English:
+1. Overall Determination: COMPLIANT or DISCREPANT (plus a concise executive summary)
+2. Document-by-Document Checklist (table: Document, Present?, Pages, Status, Key Notes)
+3. Discrepancy Schedule (table: Document, Issue / Mismatch, Clause / UCP 600 / ISBP 745 Ref, Severity, Remediation)
+{"4. Draft Bank Refusal / Query Note" if include_draft_query else ""}
 """
+            client = genai.Client(api_key=api_key)
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=model_name,
                 contents=prompt,
-                config=types.GenerateContentConfig(temperature=0.1)
+                config=types.GenerateContentConfig(temperature=0.1),
             )
-            st.markdown(response.text)
+            report_text = response.text or "No response returned."
+
+        st.markdown("### 3. Examination Report")
+        st.markdown(report_text)
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        st.download_button(
+            label="Download Report (.md)",
+            data=report_text.encode("utf-8"),
+            file_name=f"lc_compliance_report_{timestamp}.md",
+            mime="text/markdown",
+        )
