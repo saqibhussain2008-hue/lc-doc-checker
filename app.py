@@ -9,6 +9,16 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from pypdf import PdfReader
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 import streamlit as st
 
 st.set_page_config(
@@ -197,12 +207,10 @@ def extract_uploaded_bundle(lc_file, doc_files, zip_file):
 
 def normalize_markdown_report(text: str) -> str:
     cleaned = text.replace("\r\n", "\n").strip()
-    # Fix orphan double asterisks on table/list lines
     cleaned = re.sub(r"(?m)^\s*\*\*\s*$", "", cleaned)
-    # Ensure a blank line before Markdown tables so Streamlit renders them cleanly
     lines = cleaned.split("\n")
     out = []
-    for i, line in enumerate(lines):
+    for line in lines:
         stripped = line.strip()
         is_table_row = stripped.startswith("|") and stripped.endswith("|")
         prev_is_table = bool(out) and out[-1].strip().startswith("|")
@@ -210,6 +218,159 @@ def normalize_markdown_report(text: str) -> str:
             out.append("")
         out.append(line)
     return "\n".join(out)
+
+
+def _escape_pdf_text(text: str) -> str:
+    safe = (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
+
+
+def build_report_pdf(
+    report_markdown: str,
+    model_used: str,
+    lc_name: str,
+    doc_count: int,
+    timestamp_utc: str,
+) -> bytes:
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=42,
+        bottomMargin=38,
+        title="LC Compliance Examination Report",
+    )
+
+    styles = getSampleStyleSheet()
+    navy = colors.HexColor("#0B2C4D")
+    gold = colors.HexColor("#C59B27")
+    slate = colors.HexColor("#334155")
+    border_gray = colors.HexColor("#CBD5E1")
+    row_alt = colors.HexColor("#F8FAFC")
+
+    title_style = ParagraphStyle(
+        "TitleExec",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=16,
+        textColor=navy,
+        spaceAfter=4,
+    )
+    meta_style = ParagraphStyle(
+        "MetaExec",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8.5,
+        textColor=slate,
+        spaceAfter=10,
+    )
+    h2_style = ParagraphStyle(
+        "H2Exec",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        textColor=navy,
+        spaceBefore=10,
+        spaceAfter=4,
+    )
+    body_style = ParagraphStyle(
+        "BodyExec",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=13,
+        textColor=colors.HexColor("#0F172A"),
+        spaceAfter=5,
+    )
+    cell_style = ParagraphStyle(
+        "CellExec",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8,
+        leading=10.5,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    header_cell_style = ParagraphStyle(
+        "HeaderCellExec",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=10.5,
+        textColor=colors.white,
+    )
+
+    story = [
+        Paragraph("Trade Finance Document Compliance Report", title_style),
+        Paragraph(
+            f"LC: {_escape_pdf_text(lc_name)} &nbsp;|&nbsp; Documents: {doc_count} "
+            f"&nbsp;|&nbsp; Model: {_escape_pdf_text(model_used)} &nbsp;|&nbsp; UTC: {timestamp_utc}",
+            meta_style,
+        ),
+    ]
+
+    lines = report_markdown.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            i += 1
+            continue
+
+        if line.startswith("|") and line.endswith("|"):
+            table_rows = []
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                raw_row = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                if not all(re.fullmatch(r"[:\- ]+", c or "") for c in raw_row):
+                    table_rows.append(raw_row)
+                i += 1
+
+            if table_rows:
+                col_count = max(len(r) for r in table_rows)
+                usable_width = A4[0] - 72
+                col_width = usable_width / max(col_count, 1)
+                formatted_rows = []
+                for r_idx, r in enumerate(table_rows):
+                    padded = r + [""] * (col_count - len(r))
+                    style_to_use = header_cell_style if r_idx == 0 else cell_style
+                    formatted_rows.append(
+                        [Paragraph(_escape_pdf_text(c), style_to_use) for c in padded]
+                    )
+
+                tbl = Table(formatted_rows, colWidths=[col_width] * col_count, repeatRows=1)
+                tbl.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, 0), navy),
+                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, row_alt]),
+                            ("GRID", (0, 0), (-1, -1), 0.5, border_gray),
+                            ("LINEBELOW", (0, 0), (-1, 0), 1.5, gold),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("TOPPADDING", (0, 0), (-1, -1), 5),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                        ]
+                    )
+                )
+                story.append(tbl)
+                story.append(Spacer(1, 8))
+            continue
+
+        if line.startswith("#"):
+            heading_txt = re.sub(r"^#+\s*", "", line)
+            story.append(Paragraph(_escape_pdf_text(heading_txt), h2_style))
+        else:
+            story.append(Paragraph(_escape_pdf_text(line), body_style))
+        i += 1
+
+    doc.build(story)
+    return buf.getvalue()
 
 
 # Sidebar — Reference & Settings
@@ -460,10 +621,28 @@ Output in English using valid GitHub-flavored Markdown tables with a separator r
             expanded=False,
         )
 
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        st.download_button(
-            label="Download Report (.md)",
-            data=report_text.encode("utf-8"),
-            file_name=f"lc_compliance_report_{timestamp}.md",
-            mime="text/markdown",
+        now_utc = datetime.now(timezone.utc)
+        timestamp = now_utc.strftime("%Y%m%d_%H%M%S")
+        pdf_bytes = build_report_pdf(
+            report_markdown=report_text,
+            model_used=used_model,
+            lc_name=lc_file.name,
+            doc_count=total_docs,
+            timestamp_utc=now_utc.strftime("%Y-%m-%d %H:%M UTC"),
         )
+
+        dl_col1, dl_col2 = st.columns(2)
+        with dl_col1:
+            st.download_button(
+                label="Download Report (.pdf)",
+                data=pdf_bytes,
+                file_name=f"lc_compliance_report_{timestamp}.pdf",
+                mime="application/pdf",
+            )
+        with dl_col2:
+            st.download_button(
+                label="Download Report (.md)",
+                data=report_text.encode("utf-8"),
+                file_name=f"lc_compliance_report_{timestamp}.md",
+                mime="text/markdown",
+            )
