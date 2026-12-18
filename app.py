@@ -304,7 +304,7 @@ if docs_bundle:
         }
         for d in docs_bundle
     ]
-    st.dataframe(inventory_rows, use_container_width=True, hide_index=True)
+    st.dataframe(inventory_rows, width="stretch", hide_index=True)
 
 if empty_text_docs:
     st.warning(
@@ -367,7 +367,10 @@ Output in English:
         report_text = ""
         last_error = None
         used_model = model_name
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=25),
+        )
         started_at = time.time()
 
         st.markdown("### 3. Examination Report")
@@ -375,50 +378,36 @@ Output in English:
         report_placeholder = st.empty()
 
         for current_model in candidate_models:
-            stream_ok = False
-            for attempt in range(2):
-                try:
-                    status_box.write(f"Connecting to `{current_model}`...")
-                    chunks = []
-                    stream = client.models.generate_content_stream(
-                        model=current_model,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            temperature=0.1,
-                            max_output_tokens=2500,
-                        ),
-                    )
-                    for chunk in stream:
-                        if chunk.text:
-                            chunks.append(chunk.text)
-                            report_text = "".join(chunks)
-                            report_placeholder.markdown(report_text)
-                    used_model = current_model
-                    stream_ok = True
-                    break
-                except genai_errors.APIError as e:
-                    last_error = e
-                    if e.code == 503 and attempt == 0:
-                        status_box.write("High demand (503), retrying in 2s...")
-                        time.sleep(2)
-                        continue
-                    if e.code in (404, 503):
-                        break
-                    status_box.update(label="Examination failed", state="error")
-                    st.error(f"Gemini API Error ({e.code}): {e.message}")
-                    st.stop()
-            if stream_ok:
+            try:
+                status_box.write(f"Calling `{current_model}` (timeout 25s)...")
+                response = client.models.generate_content(
+                    model=current_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        max_output_tokens=2000,
+                    ),
+                )
+                report_text = response.text or "No response returned."
+                report_placeholder.markdown(report_text)
+                used_model = current_model
                 break
+            except genai_errors.APIError as e:
+                last_error = e
+                status_box.write(f"`{current_model}` returned {e.code}, trying next...")
+                continue
+            except Exception as e:
+                last_error = e
+                status_box.write(f"`{current_model}` timed out/failed: {e}")
+                continue
 
         elapsed = time.time() - started_at
 
         if not report_text:
             status_box.update(label="Examination failed", state="error")
-            code = last_error.code if last_error else "503"
-            msg = (
-                last_error.message
-                if last_error
-                else "Service temporarily unavailable."
+            code = getattr(last_error, "code", "503")
+            msg = getattr(last_error, "message", None) or str(
+                last_error or "Service temporarily unavailable."
             )
             st.error(
                 f"Gemini API Error ({code}): {msg} — Please retry in a minute."
