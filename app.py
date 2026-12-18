@@ -4,6 +4,7 @@ import zipfile
 from datetime import datetime, timezone
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pypdf import PdfReader
 import streamlit as st
@@ -110,20 +111,10 @@ RULE_FILES = ["UCP_600.pdf", "ISBP_745.pdf"]
 
 
 def get_api_key() -> str | None:
-    from google.genai import errors as genai_errors
-
-try:
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.1),
-    )
-    report_text = response.text or "No response returned."
-except genai_errors.APIError as e:
-    st.error(f"Gemini API Error ({e.code}): {e.message}")
-    st.stop()
-
+    try:
+        key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        key = ""
     return key.strip() or os.getenv("GEMINI_API_KEY", "").strip() or None
 
 
@@ -363,13 +354,17 @@ Structure your response cleanly in English:
 3. Discrepancy Schedule (table: Document, Issue / Mismatch, Clause / UCP 600 / ISBP 745 Ref, Severity, Remediation)
 {"4. Draft Bank Refusal / Query Note" if include_draft_query else ""}
 """
-            client = genai.Client(api_key=api_key)
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(temperature=0.1),
-            )
-            report_text = response.text or "No response returned."
+            try:
+                client = genai.Client(api_key=api_key)
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(temperature=0.1),
+                )
+                report_text = response.text or "No response returned."
+            except genai_errors.APIError as e:
+                st.error(f"Gemini API Error ({e.code}): {e.message}")
+                st.stop()
 
         st.markdown("### 3. Examination Report")
         st.markdown(report_text)
