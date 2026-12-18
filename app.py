@@ -1,5 +1,6 @@
 import io
 import os
+import time
 import zipfile
 from datetime import datetime, timezone
 
@@ -207,7 +208,7 @@ with st.sidebar:
     st.markdown("### Examination Settings")
     model_name = st.selectbox(
         "Gemini Model",
-        options=["gemini-3.5-flash-lite", "gemini-2.5-pro"],
+        options=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
         index=0,
     )
     strict_mode = st.toggle("Strict ISBP 745 scrutiny", value=True)
@@ -340,7 +341,7 @@ Conduct a thorough compliance review of the supporting documents strictly agains
 3. ISBP 745 (strict scrutiny: {strict_mode})
 
 Reference Rulebooks:
-{rules_text[:120000]}
+{rules_text[:50000]}
 
 Letter of Credit:
 {lc_section}
@@ -354,19 +355,53 @@ Structure your response cleanly in English:
 3. Discrepancy Schedule (table: Document, Issue / Mismatch, Clause / UCP 600 / ISBP 745 Ref, Severity, Remediation)
 {"4. Draft Bank Refusal / Query Note" if include_draft_query else ""}
 """
-            try:
-                client = genai.Client(api_key=api_key)
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(temperature=0.1),
+            candidate_models = []
+            for m in [model_name, "gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+                if m and m not in candidate_models:
+                    candidate_models.append(m)
+
+            report_text = None
+            last_error = None
+            used_model = model_name
+            client = genai.Client(api_key=api_key)
+
+            for current_model in candidate_models:
+                for attempt in range(2):
+                    try:
+                        response = client.models.generate_content(
+                            model=current_model,
+                            contents=prompt,
+                            config=types.GenerateContentConfig(temperature=0.1),
+                        )
+                        report_text = response.text or "No response returned."
+                        used_model = current_model
+                        break
+                    except genai_errors.APIError as e:
+                        last_error = e
+                        if e.code == 503 and attempt == 0:
+                            time.sleep(2)
+                            continue
+                        if e.code in (404, 503):
+                            break
+                        st.error(f"Gemini API Error ({e.code}): {e.message}")
+                        st.stop()
+                if report_text is not None:
+                    break
+
+            if report_text is None:
+                code = last_error.code if last_error else "503"
+                msg = (
+                    last_error.message
+                    if last_error
+                    else "Service temporarily unavailable."
                 )
-                report_text = response.text or "No response returned."
-            except genai_errors.APIError as e:
-                st.error(f"Gemini API Error ({e.code}): {e.message}")
+                st.error(
+                    f"Gemini API Error ({code}): {msg} — Please retry in a minute."
+                )
                 st.stop()
 
         st.markdown("### 3. Examination Report")
+        st.caption(f"Model used: {used_model}")
         st.markdown(report_text)
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
