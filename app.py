@@ -213,10 +213,17 @@ with st.sidebar:
     )
     rule_context_chars = st.slider(
         "Rulebook context size (chars)",
-        min_value=10000,
+        min_value=0,
         max_value=60000,
-        value=25000,
+        value=15000,
         step=5000,
+    )
+    timeout_seconds = st.slider(
+        "Request timeout (seconds)",
+        min_value=30,
+        max_value=120,
+        value=75,
+        step=15,
     )
     strict_mode = st.toggle("Strict ISBP 745 scrutiny", value=True)
     include_draft_query = st.checkbox(
@@ -337,6 +344,8 @@ if run_check:
             if d["category"] != "Letter of Credit (LC)"
         )
 
+        rules_excerpt = rules_text[:rule_context_chars] if rule_context_chars > 0 else ""
+
         prompt = f"""
 You are a Senior Trade Finance Documentary Credit Examiner.
 Be concise, exact, and audit-ready. Review the supporting documents strictly against:
@@ -344,8 +353,7 @@ Be concise, exact, and audit-ready. Review the supporting documents strictly aga
 2. UCP 600
 3. ISBP 745 (strict scrutiny: {strict_mode})
 
-Reference Rulebooks Excerpt:
-{rules_text[:rule_context_chars]}
+{f"Reference Rulebooks Excerpt:\n{rules_excerpt}" if rules_excerpt else ""}
 
 Letter of Credit:
 {lc_section}
@@ -366,10 +374,11 @@ Output in English:
 
         report_text = ""
         last_error = None
+        timed_out_models = []
         used_model = model_name
         client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=25),
+            http_options=types.HttpOptions(timeout=timeout_seconds),
         )
         started_at = time.time()
 
@@ -379,13 +388,15 @@ Output in English:
 
         for current_model in candidate_models:
             try:
-                status_box.write(f"Calling `{current_model}` (timeout 25s)...")
+                status_box.write(
+                    f"Calling `{current_model}` (timeout {timeout_seconds}s)..."
+                )
                 response = client.models.generate_content(
                     model=current_model,
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         temperature=0.1,
-                        max_output_tokens=2000,
+                        max_output_tokens=1500,
                     ),
                 )
                 report_text = response.text or "No response returned."
@@ -394,24 +405,29 @@ Output in English:
                 break
             except genai_errors.APIError as e:
                 last_error = e
-                status_box.write(f"`{current_model}` returned {e.code}, trying next...")
-                continue
+                status_box.write(
+                    f"`{current_model}` returned API error {e.code}: {e.message}"
+                )
+                if e.code in (404, 429, 503):
+                    continue
+                break
             except Exception as e:
                 last_error = e
-                status_box.write(f"`{current_model}` timed out/failed: {e}")
+                timed_out_models.append(current_model)
+                status_box.write(f"`{current_model}` timed out/connection error: {e}")
                 continue
 
         elapsed = time.time() - started_at
 
         if not report_text:
             status_box.update(label="Examination failed", state="error")
-            code = getattr(last_error, "code", "503")
-            msg = getattr(last_error, "message", None) or str(
-                last_error or "Service temporarily unavailable."
-            )
-            st.error(
-                f"Gemini API Error ({code}): {msg} — Please retry in a minute."
-            )
+            if isinstance(last_error, genai_errors.APIError):
+                st.error(f"Gemini API Error ({last_error.code}): {last_error.message}")
+            else:
+                models_str = ", ".join(timed_out_models) or model_name
+                st.error(
+                    f"Request timed out on [{models_str}]. Rulebook slider kam karein ya thori der baad try karein."
+                )
             st.stop()
 
         status_box.update(
