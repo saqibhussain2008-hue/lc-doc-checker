@@ -220,7 +220,7 @@ with st.sidebar:
     )
     timeout_seconds = st.slider(
         "Request timeout (seconds)",
-        min_value=30,
+        min_value=15,
         max_value=120,
         value=75,
         step=15,
@@ -376,10 +376,8 @@ Output in English:
         last_error = None
         timed_out_models = []
         used_model = model_name
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=timeout_seconds),
-        )
+
+        client = genai.Client(api_key=api_key)
         started_at = time.time()
 
         st.markdown("### 3. Examination Report")
@@ -388,9 +386,7 @@ Output in English:
 
         for current_model in candidate_models:
             try:
-                status_box.write(
-                    f"Calling `{current_model}` (timeout {timeout_seconds}s)..."
-                )
+                status_box.write(f"Calling `{current_model}`...")
                 response = client.models.generate_content(
                     model=current_model,
                     contents=prompt,
