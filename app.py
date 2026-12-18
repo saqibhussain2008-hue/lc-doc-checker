@@ -208,8 +208,15 @@ with st.sidebar:
     st.markdown("### Examination Settings")
     model_name = st.selectbox(
         "Gemini Model",
-        options=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+        options=["gemini-3.8-flash", "gemini-3.5-flash-lite"],
         index=0,
+    )
+    rule_context_chars = st.slider(
+        "Rulebook context size (chars)",
+        min_value=10000,
+        max_value=60000,
+        value=25000,
+        step=5000,
     )
     strict_mode = st.toggle("Strict ISBP 745 scrutiny", value=True)
     include_draft_query = st.checkbox(
@@ -319,29 +326,26 @@ if run_check:
             "Missing GEMINI_API_KEY in Streamlit Secrets. Add GEMINI_API_KEY in App Settings > Secrets and reboot."
         )
     else:
-        with st.spinner(
-            "Examining documents against LC terms, UCP 600, and ISBP 745..."
-        ):
-            lc_section = "\n\n".join(
-                f"--- {d['name']} ---\n{d['text']}"
-                for d in docs_bundle
-                if d["category"] == "Letter of Credit (LC)"
-            )
-            supporting_section = "\n\n".join(
-                f"--- {d['name']} ({d['category']}, {d['pages']} pages) ---\n{d['text']}"
-                for d in docs_bundle
-                if d["category"] != "Letter of Credit (LC)"
-            )
+        lc_section = "\n\n".join(
+            f"--- {d['name']} ---\n{d['text'][:15000]}"
+            for d in docs_bundle
+            if d["category"] == "Letter of Credit (LC)"
+        )
+        supporting_section = "\n\n".join(
+            f"--- {d['name']} ({d['category']}, {d['pages']} pages) ---\n{d['text'][:15000]}"
+            for d in docs_bundle
+            if d["category"] != "Letter of Credit (LC)"
+        )
 
-            prompt = f"""
+        prompt = f"""
 You are a Senior Trade Finance Documentary Credit Examiner.
-Conduct a thorough compliance review of the supporting documents strictly against:
-1. The Letter of Credit (LC) terms and conditions
+Be concise, exact, and audit-ready. Review the supporting documents strictly against:
+1. LC terms
 2. UCP 600
 3. ISBP 745 (strict scrutiny: {strict_mode})
 
-Reference Rulebooks:
-{rules_text[:50000]}
+Reference Rulebooks Excerpt:
+{rules_text[:rule_context_chars]}
 
 Letter of Credit:
 {lc_section}
@@ -349,60 +353,83 @@ Letter of Credit:
 Supporting Documents ({supporting_count} files, {total_pages} total pages):
 {supporting_section}
 
-Structure your response cleanly in English:
-1. Overall Determination: COMPLIANT or DISCREPANT (plus a concise executive summary)
-2. Document-by-Document Checklist (table: Document, Present?, Pages, Status, Key Notes)
-3. Discrepancy Schedule (table: Document, Issue / Mismatch, Clause / UCP 600 / ISBP 745 Ref, Severity, Remediation)
-{"4. Draft Bank Refusal / Query Note" if include_draft_query else ""}
+Output in English:
+1. Overall Determination: COMPLIANT or DISCREPANT (2-3 lines summary)
+2. Checklist Table: Document | Present? | Pages | Status | Key Notes
+3. Discrepancy Table: Document | Issue | UCP/ISBP Ref | Severity | Remediation
+{"4. Draft Bank Refusal / Query Note (short)" if include_draft_query else ""}
 """
-            candidate_models = []
-            for m in [model_name, "gemini-3.5-flash-lite", "gemini-3.8-flash"]:
-                if m and m not in candidate_models:
-                    candidate_models.append(m)
+        candidate_models = []
+        for m in [model_name, "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
 
-            report_text = None
-            last_error = None
-            used_model = model_name
-            client = genai.Client(api_key=api_key)
-
-            for current_model in candidate_models:
-                for attempt in range(2):
-                    try:
-                        response = client.models.generate_content(
-                            model=current_model,
-                            contents=prompt,
-                            config=types.GenerateContentConfig(temperature=0.1),
-                        )
-                        report_text = response.text or "No response returned."
-                        used_model = current_model
-                        break
-                    except genai_errors.APIError as e:
-                        last_error = e
-                        if e.code == 503 and attempt == 0:
-                            time.sleep(2)
-                            continue
-                        if e.code in (404, 503):
-                            break
-                        st.error(f"Gemini API Error ({e.code}): {e.message}")
-                        st.stop()
-                if report_text is not None:
-                    break
-
-            if report_text is None:
-                code = last_error.code if last_error else "503"
-                msg = (
-                    last_error.message
-                    if last_error
-                    else "Service temporarily unavailable."
-                )
-                st.error(
-                    f"Gemini API Error ({code}): {msg} — Please retry in a minute."
-                )
-                st.stop()
+        report_text = ""
+        last_error = None
+        used_model = model_name
+        client = genai.Client(api_key=api_key)
+        started_at = time.time()
 
         st.markdown("### 3. Examination Report")
-        st.caption(f"Model used: {used_model}")
-        st.markdown(report_text)
+        status_box = st.status("Running compliance examination...", expanded=True)
+        report_placeholder = st.empty()
+
+        for current_model in candidate_models:
+            stream_ok = False
+            for attempt in range(2):
+                try:
+                    status_box.write(f"Connecting to `{current_model}`...")
+                    chunks = []
+                    stream = client.models.generate_content_stream(
+                        model=current_model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0.1,
+                            max_output_tokens=2500,
+                        ),
+                    )
+                    for chunk in stream:
+                        if chunk.text:
+                            chunks.append(chunk.text)
+                            report_text = "".join(chunks)
+                            report_placeholder.markdown(report_text)
+                    used_model = current_model
+                    stream_ok = True
+                    break
+                except genai_errors.APIError as e:
+                    last_error = e
+                    if e.code == 503 and attempt == 0:
+                        status_box.write("High demand (503), retrying in 2s...")
+                        time.sleep(2)
+                        continue
+                    if e.code in (404, 503):
+                        break
+                    status_box.update(label="Examination failed", state="error")
+                    st.error(f"Gemini API Error ({e.code}): {e.message}")
+                    st.stop()
+            if stream_ok:
+                break
+
+        elapsed = time.time() - started_at
+
+        if not report_text:
+            status_box.update(label="Examination failed", state="error")
+            code = last_error.code if last_error else "503"
+            msg = (
+                last_error.message
+                if last_error
+                else "Service temporarily unavailable."
+            )
+            st.error(
+                f"Gemini API Error ({code}): {msg} — Please retry in a minute."
+            )
+            st.stop()
+
+        status_box.update(
+            label=f"Completed in {elapsed:.1f}s using {used_model}",
+            state="complete",
+            expanded=False,
+        )
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         st.download_button(
