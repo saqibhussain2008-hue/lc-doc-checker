@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -194,6 +195,23 @@ def extract_uploaded_bundle(lc_file, doc_files, zip_file):
     return extracted, lc_pages
 
 
+def normalize_markdown_report(text: str) -> str:
+    cleaned = text.replace("\r\n", "\n").strip()
+    # Fix orphan double asterisks on table/list lines
+    cleaned = re.sub(r"(?m)^\s*\*\*\s*$", "", cleaned)
+    # Ensure a blank line before Markdown tables so Streamlit renders them cleanly
+    lines = cleaned.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        is_table_row = stripped.startswith("|") and stripped.endswith("|")
+        prev_is_table = bool(out) and out[-1].strip().startswith("|")
+        if is_table_row and not prev_is_table and out and out[-1].strip() != "":
+            out.append("")
+        out.append(line)
+    return "\n".join(out)
+
+
 # Sidebar — Reference & Settings
 with st.sidebar:
     st.markdown("### Reference Standards")
@@ -345,6 +363,11 @@ if run_check:
         )
 
         rules_excerpt = rules_text[:rule_context_chars] if rule_context_chars > 0 else ""
+        draft_section = (
+            "4. Draft Bank Refusal / Query Note (concise SWIFT MT734-style discrepancy advice)"
+            if include_draft_query
+            else ""
+        )
 
         prompt = f"""
 You are a Senior Trade Finance Documentary Credit Examiner.
@@ -361,11 +384,15 @@ Letter of Credit:
 Supporting Documents ({supporting_count} files, {total_pages} total pages):
 {supporting_section}
 
-Output in English:
+Output in English using valid GitHub-flavored Markdown tables with a separator row (| --- | --- | ...). Do not output stray '**' lines or truncate tables:
 1. Overall Determination: COMPLIANT or DISCREPANT (2-3 lines summary)
-2. Checklist Table: Document | Present? | Pages | Status | Key Notes
-3. Discrepancy Table: Document | Issue | UCP/ISBP Ref | Severity | Remediation
-{"4. Draft Bank Refusal / Query Note (short)" if include_draft_query else ""}
+2. Checklist Table:
+| Document | Present? | Pages | Status | Key Notes |
+| --- | --- | --- | --- | --- |
+3. Discrepancy Schedule (include missing mandatory docs and data mismatches):
+| Document | Issue | UCP/ISBP Ref | Severity | Remediation |
+| --- | --- | --- | --- | --- |
+{draft_section}
 """
         candidate_models = []
         for m in [model_name, "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
@@ -392,10 +419,11 @@ Output in English:
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         temperature=0.1,
-                        max_output_tokens=1500,
+                        max_output_tokens=4096,
                     ),
                 )
-                report_text = response.text or "No response returned."
+                raw_text = response.text or "No response returned."
+                report_text = normalize_markdown_report(raw_text)
                 report_placeholder.markdown(report_text)
                 used_model = current_model
                 break
